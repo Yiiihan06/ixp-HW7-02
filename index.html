@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Cup and Ball Game</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'San Francisco', sans-serif;
+            background-color: #f5f5f0;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #canvas-container {
+            width: 100%;
+            height: 100%;
+        }
+
+        #instructions {
+            position: fixed;
+            top: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 1.2rem;
+            color: #666666;
+            text-align: center;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        #message {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 5rem;
+            font-weight: bold;
+            opacity: 0;
+            transition: opacity 0.5s ease;
+            z-index: 20;
+            pointer-events: none;
+        }
+
+        #message.success {
+            color: #4caf50;
+        }
+
+        #message.failure {
+            color: #666666;
+        }
+
+        .firework-particle {
+            position: fixed;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 15;
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+    <div id="instructions"></div>
+    <div id="message"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // ===== GAME STATE MANAGEMENT =====
+        let gameState = 'intro';
+        let ballUnderCup = 0;
+        let canClick = false;
+        let shuffleTime = 0;
+        let shuffleDuration = 5;
+        let shuffleSpeed = 1;
+        let cupPositions = [-3, 0, 3];
+
+        // Swap tracking
+        let swapA = -1;
+        let swapB = -1;
+        let swapProgress = 0;
+        let swapStartPositions = [];
+        let nextSwapTime = 0;
+        let swapInterval = 0.8;
+
+        // ===== THREE.JS SCENE SETUP =====
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xf5f5f0);
+
+        const camera = new THREE.PerspectiveCamera(
+            50,
+            window.innerWidth / window.innerHeight,
+            0.1,
+            1000
+        );
+        camera.position.set(0, 8, 12);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // ===== LIGHTING =====
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+        scene.add(ambientLight);
+
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.5);
+        directionalLight.position.set(5, 10, 5);
+        directionalLight.castShadow = true;
+        directionalLight.shadow.mapSize.width = 2048;
+        directionalLight.shadow.mapSize.height = 2048;
+        directionalLight.shadow.camera.left = -10;
+        directionalLight.shadow.camera.right = 10;
+        directionalLight.shadow.camera.top = 10;
+        directionalLight.shadow.camera.bottom = -10;
+        scene.add(directionalLight);
+
+        // ===== CREATE 3D OBJECTS =====
+
+        // Table
+        const tableGeometry = new THREE.BoxGeometry(15, 0.3, 8);
+        const tableMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            roughness: 0.9
+        });
+        const table = new THREE.Mesh(tableGeometry, tableMaterial);
+        table.position.y = -0.15;
+        table.receiveShadow = true;
+        scene.add(table);
+
+        // Ball
+        const ballGeometry = new THREE.SphereGeometry(0.35, 32, 32);
+        const ballMaterial = new THREE.MeshStandardMaterial({
+            color: 0xff6b6b,
+            roughness: 0.3
+        });
+        const ball = new THREE.Mesh(ballGeometry, ballMaterial);
+        ball.position.y = 0.35;
+        ball.castShadow = true;
+        ball.visible = false;
+        scene.add(ball);
+
+        // Cups (3 identical composite groups)
+        const cups = [];
+        const cupMaterial = new THREE.MeshStandardMaterial({
+            color: 0xe0e0e0,
+            roughness: 0.7,
+            side: THREE.DoubleSide
+        });
+
+        function createCup() {
+            const cupGroup = new THREE.Group();
+
+            // Cup body (inverted cone)
+            const bodyGeometry = new THREE.CylinderGeometry(0.6, 1.0, 1.5, 32);
+            const body = new THREE.Mesh(bodyGeometry, cupMaterial);
+            body.castShadow = true;
+            cupGroup.add(body);
+
+            // Cup bottom (circular disc)
+            const bottomGeometry = new THREE.CircleGeometry(1.0, 32);
+            const bottom = new THREE.Mesh(bottomGeometry, cupMaterial);
+            bottom.rotation.x = -Math.PI / 2;
+            bottom.position.y = -0.75;
+            bottom.castShadow = true;
+            cupGroup.add(bottom);
+
+            // Cup rim (torus)
+            const rimGeometry = new THREE.TorusGeometry(0.6, 0.04, 16, 32);
+            const rim = new THREE.Mesh(rimGeometry, cupMaterial);
+            rim.rotation.x = Math.PI / 2;
+            rim.position.y = 0.75;
+            rim.castShadow = true;
+            cupGroup.add(rim);
+
+            cupGroup.castShadow = true;
+            return cupGroup;
+        }
+
+        for (let i = 0; i < 3; i++) {
+            const cup = createCup();
+            cup.position.set(cupPositions[i], 0.75, 0);
+            cups.push(cup);
+            scene.add(cup);
+        }
+
+        // ===== UI ELEMENTS =====
+        const instructionsEl = document.getElementById('instructions');
+        const messageEl = document.getElementById('message');
+
+        function setInstructions(text) {
+            instructionsEl.textContent = text;
+        }
+
+        function showMessage(text, type) {
+            messageEl.textContent = text;
+            messageEl.className = type;
+            messageEl.style.opacity = '1';
+        }
+
+        function hideMessage() {
+            messageEl.style.opacity = '0';
+        }
+
+        // ===== GAME LOGIC =====
+
+        function startGame() {
+            // Reset state
+            gameState = 'intro';
+            canClick = false;
+            shuffleTime = 0;
+            shuffleSpeed = 1;
+            swapA = -1;
+            swapB = -1;
+            swapProgress = 0;
+            nextSwapTime = 0;
+
+            // Reset cup positions
+            cupPositions = [-3, 0, 3];
+            for (let i = 0; i < 3; i++) {
+                cups[i].position.x = cupPositions[i];
+                cups[i].position.y = 0.75;
+            }
+
+            // Randomly select which cup has the ball
+            ballUnderCup = Math.floor(Math.random() * 3);
+            ball.position.x = cupPositions[ballUnderCup];
+            ball.position.y = 0.35;
+            ball.visible = true;
+
+            // Show instructions
+            setInstructions('Watch carefully...');
+            hideMessage();
+
+            // Animation sequence
+            setTimeout(() => {
+                // Lift cup
+                cups[ballUnderCup].position.y = 2;
+            }, 1000);
+
+            setTimeout(() => {
+                // Lower cup
+                cups[ballUnderCup].position.y = 0.75;
+            }, 2500);
+
+            setTimeout(() => {
+                // Hide ball and start shuffling
+                ball.visible = false;
+                gameState = 'shuffling';
+                setInstructions('');
+            }, 3000);
+        }
+
+        function shuffleCups(deltaTime) {
+            shuffleTime += deltaTime;
+
+            // Update speed (1x to 4x over 5 seconds)
+            shuffleSpeed = 1 + (shuffleTime / shuffleDuration) * 3;
+            swapInterval = 0.8 / shuffleSpeed;
+
+            // Check if shuffle is complete
+            if (shuffleTime >= shuffleDuration) {
+                gameState = 'waiting';
+                canClick = true;
+                setInstructions('Click a cup!');
+
+                // Ensure cups are at exact positions
+                for (let i = 0; i < 3; i++) {
+                    cups[i].position.x = cupPositions[i];
+                    cups[i].position.y = 0.75;
+                }
+                swapA = -1;
+                swapB = -1;
+                return;
+            }
+
+            // Start new swap if no swap in progress
+            if (swapA === -1) {
+                if (shuffleTime >= nextSwapTime) {
+                    // Select two random different cups
+                    swapA = Math.floor(Math.random() * 3);
+                    do {
+                        swapB = Math.floor(Math.random() * 3);
+                    } while (swapB === swapA);
+
+                    swapProgress = 0;
+                    swapStartPositions = [cupPositions[swapA], cupPositions[swapB]];
+                    nextSwapTime = shuffleTime + swapInterval;
+
+                    // Update ball tracking
+                    if (ballUnderCup === swapA) {
+                        ballUnderCup = swapB;
+                    } else if (ballUnderCup === swapB) {
+                        ballUnderCup = swapA;
+                    }
+                }
+            }
+
+            // Animate current swap
+            if (swapA !== -1) {
+                swapProgress += deltaTime / swapInterval;
+
+                if (swapProgress >= 1) {
+                    // Swap complete
+                    swapProgress = 1;
+
+                    // Update positions array
+                    const temp = cupPositions[swapA];
+                    cupPositions[swapA] = cupPositions[swapB];
+                    cupPositions[swapB] = temp;
+
+                    cups[swapA].position.x = cupPositions[swapA];
+                    cups[swapB].position.x = cupPositions[swapB];
+                    cups[swapA].position.y = 0.75;
+                    cups[swapB].position.y = 0.75;
+
+                    swapA = -1;
+                    swapB = -1;
+                } else {
+                    // Ease-in-out interpolation
+                    let t = swapProgress;
+                    if (t < 0.5) {
+                        t = 2 * t * t; // Ease in
+                    } else {
+                        t = 1 - 2 * (1 - t) * (1 - t); // Ease out
+                    }
+
+                    // Interpolate X positions
+                    cups[swapA].position.x = swapStartPositions[0] + (swapStartPositions[1] - swapStartPositions[0]) * t;
+                    cups[swapB].position.x = swapStartPositions[1] + (swapStartPositions[0] - swapStartPositions[1]) * t;
+
+                    // Add arc motion
+                    const arc = Math.sin(swapProgress * Math.PI) * 0.5;
+                    cups[swapA].position.y = 0.75 + arc;
+                    cups[swapB].position.y = 0.75 + arc;
+                }
+            }
+        }
+
+        // ===== CLICK DETECTION =====
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        function onCanvasClick(event) {
+            if (!canClick || gameState !== 'waiting') return;
+
+            // Convert to normalized device coordinates
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+
+            // Check for intersections with cups
+            let clickedCupIndex = -1;
+            for (let i = 0; i < 3; i++) {
+                const intersects = raycaster.intersectObjects(cups[i].children, true);
+                if (intersects.length > 0) {
+                    clickedCupIndex = i;
+                    break;
+                }
+            }
+
+            if (clickedCupIndex === -1) return;
+
+            // Valid click detected
+            canClick = false;
+            gameState = 'revealing';
+            setInstructions('');
+
+            // Lift clicked cup
+            cups[clickedCupIndex].position.y = 2;
+            ball.position.x = cupPositions[clickedCupIndex];
+
+            setTimeout(() => {
+                if (clickedCupIndex === ballUnderCup) {
+                    // Success!
+                    ball.visible = true;
+                    gameState = 'celebrating';
+                    showMessage('✓', 'success');
+                    launchFireworks();
+
+                    setTimeout(() => {
+                        hideMessage();
+                        startGame();
+                    }, 3000);
+                } else {
+                    // Wrong cup
+                    gameState = 'sorry';
+                    showMessage('SORRY', 'failure');
+
+                    setTimeout(() => {
+                        // Lift correct cup
+                        cups[ballUnderCup].position.y = 2;
+                        ball.position.x = cupPositions[ballUnderCup];
+                        ball.visible = true;
+
+                        setTimeout(() => {
+                            hideMessage();
+                            startGame();
+                        }, 2500);
+                    }, 1500);
+                }
+            }, 800);
+        }
+
+        renderer.domElement.addEventListener('click', onCanvasClick);
+
+        // ===== FIREWORKS SYSTEM =====
+        const fireworkColors = ['#4caf50', '#2196F3', '#ff9800', '#9c27b0', '#f44336'];
+
+        function launchFireworks() {
+            const totalBursts = 6;
+            const burstInterval = 400;
+
+            for (let i = 0; i < totalBursts; i++) {
+                setTimeout(() => {
+                    createFireworkBurst();
+                }, i * burstInterval);
+            }
+        }
+
+        function createFireworkBurst() {
+            const color = fireworkColors[Math.floor(Math.random() * fireworkColors.length)];
+            const x = Math.random() * window.innerWidth;
+            const y = window.innerHeight * 0.6;
+            const particleCount = 40;
+
+            for (let i = 0; i < particleCount; i++) {
+                createFireworkParticle(x, y, color, i, particleCount);
+            }
+        }
+
+        function createFireworkParticle(x, y, color, index, total) {
+            const particle = document.createElement('div');
+            particle.className = 'firework-particle';
+            particle.style.backgroundColor = color;
+            particle.style.left = x + 'px';
+            particle.style.top = y + 'px';
+            document.body.appendChild(particle);
+
+            // Calculate velocity
+            const angle = (index / total) * Math.PI * 2;
+            const speed = 2 + Math.random() * 2.5;
+            let vx = Math.cos(angle) * speed;
+            let vy = Math.sin(angle) * speed;
+
+            const gravity = 0.1;
+            let life = 50;
+            let opacity = 1;
+
+            function animateParticle() {
+                if (life <= 0) {
+                    particle.remove();
+                    return;
+                }
+
+                x += vx;
+                y += vy;
+                vy += gravity;
+                life--;
+                opacity = life / 50;
+
+                particle.style.left = x + 'px';
+                particle.style.top = y + 'px';
+                particle.style.opacity = opacity;
+
+                requestAnimationFrame(animateParticle);
+            }
+
+            animateParticle();
+        }
+
+        // ===== RESPONSIVE DESIGN =====
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        window.addEventListener('resize', onWindowResize);
+
+        // ===== ANIMATION LOOP =====
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const deltaTime = clock.getDelta();
+
+            if (gameState === 'shuffling') {
+                shuffleCups(deltaTime);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // ===== START GAME =====
+        animate();
+        startGame();
+    </script>
+</body>
+</html>
